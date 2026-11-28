@@ -637,7 +637,8 @@ class MusicController(MusicDatabaseSetupMixin, CoreController):
         """
         tasks: list[BackgroundTask] = []
         if media_types is None:
-            media_types = MediaType.ALL
+            # fork: MediaType.ALL (models) has no music videos, the sync of everything has
+            media_types = [*MediaType.ALL, MediaType.MUSIC_VIDEO]
         if providers is None:
             providers = [x.instance_id for x in self.providers]
 

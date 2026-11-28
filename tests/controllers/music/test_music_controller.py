@@ -389,3 +389,22 @@ async def test_get_item_builtin_playlist_instance_uses_playlist_controller() -> 
         provider_instance_id_or_domain="builtin_1",
         allow_update_metadata=True,
     )
+
+
+async def test_sync_of_everything_includes_music_videos(music: MusicController) -> None:
+    """The sync of all media types (the Sync button) also syncs the music videos (fork)."""
+    provider = MagicMock(instance_id="prov")
+    asked: list[MediaType] = []
+
+    def _supported(_provider: object, media_type: MediaType) -> bool:
+        asked.append(media_type)
+        return False
+
+    with (
+        patch.object(type(music), "providers", new=[provider]),
+        patch.object(music, "library_supported", side_effect=_supported),
+    ):
+        await music.start_sync()
+
+    assert MediaType.MUSIC_VIDEO in asked
+    assert MediaType.TRACK in asked
