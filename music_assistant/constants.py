@@ -858,6 +858,13 @@ CONF_ENTRY_LIBRARY_SYNC_RADIOS = ConfigEntry(
     default_value=True,
     category="sync_options",
 )
+# fork: the music videos of a provider with a music video library
+CONF_ENTRY_LIBRARY_SYNC_MUSIC_VIDEOS = ConfigEntry(
+    key="library_sync_music_videos",
+    type=ConfigEntryType.BOOLEAN,
+    default_value=True,
+    category="sync_options",
+)
 CONF_ENTRY_LIBRARY_SYNC_ALBUM_TRACKS = ConfigEntry(
     key="library_sync_album_tracks",
     type=ConfigEntryType.BOOLEAN,

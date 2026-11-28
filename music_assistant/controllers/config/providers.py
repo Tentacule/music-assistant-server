@@ -38,6 +38,7 @@ from music_assistant.constants import (
     CONF_ENTRY_LIBRARY_SYNC_AUDIOBOOKS,
     CONF_ENTRY_LIBRARY_SYNC_BACK,
     CONF_ENTRY_LIBRARY_SYNC_DELETIONS,
+    CONF_ENTRY_LIBRARY_SYNC_MUSIC_VIDEOS,
     CONF_ENTRY_LIBRARY_SYNC_PLAYLIST_TRACKS,
     CONF_ENTRY_LIBRARY_SYNC_PLAYLISTS,
     CONF_ENTRY_LIBRARY_SYNC_PODCASTS,
@@ -1081,6 +1082,9 @@ class ProviderConfigMixin:
             extra_entries.append(CONF_ENTRY_LIBRARY_SYNC_PODCASTS)
         if ProviderFeature.LIBRARY_RADIOS in supported_features:
             extra_entries.append(CONF_ENTRY_LIBRARY_SYNC_RADIOS)
+        if ProviderFeature.LIBRARY_MUSIC_VIDEOS in supported_features:
+            # fork: every library media type needs its library_sync_<type>s entry
+            extra_entries.append(CONF_ENTRY_LIBRARY_SYNC_MUSIC_VIDEOS)
         # sync export settings
         if supported_features.intersection(
             {

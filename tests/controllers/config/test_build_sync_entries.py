@@ -11,6 +11,7 @@ from music_assistant.constants import (
     CONF_ENTRY_LIBRARY_SYNC_ARTISTS,
     CONF_ENTRY_LIBRARY_SYNC_BACK,
     CONF_ENTRY_LIBRARY_SYNC_DELETIONS,
+    CONF_ENTRY_LIBRARY_SYNC_MUSIC_VIDEOS,
     CONF_ENTRY_LIBRARY_SYNC_PODCASTS,
     CONF_ENTRY_LIBRARY_SYNC_TRACKS,
 )
@@ -99,3 +100,14 @@ def test_streaming_provider_without_library_sync_has_no_deletions_entry() -> Non
     )
 
     assert CONF_ENTRY_LIBRARY_SYNC_DELETIONS.key not in _keys(entries)
+
+
+def test_music_video_library_gets_its_sync_entry() -> None:
+    """A provider with a music video library gets library_sync_music_videos (fork)."""
+    manifest = SimpleNamespace(type=ProviderType.MUSIC)
+
+    entries = _controller()._build_sync_entries(
+        manifest, {ProviderFeature.LIBRARY_MUSIC_VIDEOS}, provider=None
+    )
+
+    assert CONF_ENTRY_LIBRARY_SYNC_MUSIC_VIDEOS.key in _keys(entries)

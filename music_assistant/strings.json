@@ -174,6 +174,10 @@
       "label": "Sync library podcasts from this source to Music Assistant",
       "description": "Whether to import (favourited/in-library) podcasts from this source to the Music Assistant library."
     },
+    "library_sync_music_videos": {
+      "label": "Sync library music videos from this source to Music Assistant",
+      "description": "Whether to import (favourited/in-library) music videos from this source to the Music Assistant library."
+    },
     "library_sync_radios": {
       "label": "Sync library radio stations from this source to Music Assistant",
       "description": "Whether to import (favourited/in-library) radio stations from this source to the Music Assistant library."
