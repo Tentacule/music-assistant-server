@@ -6,7 +6,13 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from music_assistant_models.enums import ExternalID, MediaType, ProviderFeature, StreamType
+from music_assistant_models.enums import (
+    ExternalID,
+    MediaType,
+    ProviderFeature,
+    StreamType,
+    VideoType,
+)
 from music_assistant_models.media_items import Artist, MusicVideo
 
 from music_assistant.providers.filesystem_local import LocalFileSystemProvider
@@ -20,6 +26,7 @@ from music_assistant.providers.filesystem_local.music_videos import (
     names_from_filename,
     parse_music_video_nfo,
     video_metadata_from_probe,
+    video_type_from_path,
 )
 
 INSTANCE_ID = "filesystem_local--test"
@@ -299,3 +306,33 @@ async def test_the_whole_source_is_listed_with_a_dot() -> None:
     provider._scandir.assert_any_await("", use_cache=False)
     assert [video.item_id for video in videos] == ["Radiohead - Karma Police.mp4"]
     assert ProviderFeature.LIBRARY_MUSIC_VIDEOS in provider.supported_features
+
+
+def test_the_folders_name_the_video_type() -> None:
+    """The deepest folder that names a type gives it; a plain folder gives none."""
+    assert video_type_from_path("Concerts/Radiohead - Reading 2009.mkv") == VideoType.CONCERT
+    assert video_type_from_path("Live/Docs/a.mp4") == VideoType.DOCUMENTARY
+    assert video_type_from_path("Radiohead/a.mp4") is None
+    assert video_type_from_path("a.mp4") is None
+
+
+def test_the_nfo_names_the_video_type() -> None:
+    """<videotype> names the type, or else a genre does."""
+    tagged = parse_music_video_nfo(b"<musicvideo><title>x</title><videotype>concert</videotype></musicvideo>")
+    by_genre = parse_music_video_nfo(
+        b"<musicvideo><title>x</title><genre>Rock</genre><genre>Documentary</genre></musicvideo>"
+    )
+    assert tagged is not None
+    assert tagged.video_type == VideoType.CONCERT
+    assert by_genre is not None
+    assert by_genre.video_type == VideoType.DOCUMENTARY
+
+
+@pytest.mark.asyncio
+async def test_a_video_takes_the_type_of_its_folder() -> None:
+    """Without NFO, a video in a Concerts folder is a concert."""
+    reader = _mock_reader(_create_provider(), _tags(), None)
+
+    video = await reader.parse(_file("Clips/Concerts/Radiohead - Reading 2009.mkv"))
+
+    assert video.video_type == VideoType.CONCERT

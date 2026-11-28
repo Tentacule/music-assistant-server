@@ -9,7 +9,14 @@ from contextlib import suppress
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final
 
-from music_assistant_models.enums import ContentType, ExternalID, ImageType, MediaType, StreamType
+from music_assistant_models.enums import (
+    ContentType,
+    ExternalID,
+    ImageType,
+    MediaType,
+    StreamType,
+    VideoType,
+)
 from music_assistant_models.errors import MediaNotFoundError
 from music_assistant_models.media_items import (
     AudioFormat,
@@ -20,6 +27,8 @@ from music_assistant_models.media_items import (
     VideoMetadata,
 )
 from music_assistant_models.streamdetails import StreamDetails
+
+from music_assistant.helpers.music_videos import video_type_from_text
 
 from .constants import RESOURCES_URL, SKIPPABLE_ITEM_ERRORS
 from .parsers import parse_artist
@@ -69,6 +78,8 @@ def parse_music_video(provider: TidalProvider, video_obj: dict[str, Any]) -> Mus
         item_id=video_id,
         provider=provider.instance_id,
         name=video_data.get("title") or "Unknown",
+        # Tidal types a video "Music Video", "Live", "Interview", "Behind The Scenes"...
+        video_type=video_type_from_text(video_data.get("type")) or VideoType.MUSIC_VIDEO,
         version=video_data.get("version") or "",
         duration=int(video_data.get("duration") or 0),
         provider_mappings={

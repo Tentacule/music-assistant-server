@@ -326,6 +326,25 @@ async def _create_music_videos(database: DatabaseConnection) -> None:
     )
 
 
+async def _add_music_video_type(database: DatabaseConnection) -> None:
+    """Add the type of a music video (clip, concert, documentary, interview); a clip by default."""
+    columns = {
+        row["name"]
+        for row in await database.get_rows_from_query(
+            f"PRAGMA table_info({DB_TABLE_MUSIC_VIDEOS})", limit=0
+        )
+    }
+    if "video_type" not in columns:
+        await database.execute(
+            f"ALTER TABLE {DB_TABLE_MUSIC_VIDEOS} "
+            "ADD COLUMN video_type TEXT NOT NULL DEFAULT 'music_video'"
+        )
+    await database.execute(
+        f"CREATE INDEX IF NOT EXISTS {DB_TABLE_MUSIC_VIDEOS}_video_type_idx "
+        f"ON {DB_TABLE_MUSIC_VIDEOS}(video_type);"
+    )
+
+
 # append only: the position of a step is its version number
 _STEPS: Final[tuple[Callable[[DatabaseConnection], Awaitable[None]], ...]] = (
     _create_album_group_defaults,
@@ -335,6 +354,7 @@ _STEPS: Final[tuple[Callable[[DatabaseConnection], Awaitable[None]], ...]] = (
     _repair_albums_built_from_another_album,
     _create_album_series_editing,
     _create_music_videos,
+    _add_music_video_type,
 )
 
 

@@ -6,7 +6,13 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from music_assistant_models.enums import ExternalID, ListingType, MediaType, StreamType
+from music_assistant_models.enums import (
+    ExternalID,
+    ListingType,
+    MediaType,
+    StreamType,
+    VideoType,
+)
 from music_assistant_models.errors import InvalidDataError
 from music_assistant_models.media_items import (
     Artist,
@@ -25,7 +31,7 @@ from music_assistant.controllers.music.custom_migrations import (
 )
 from music_assistant.controllers.music.media.music_videos import MusicVideoTrackLink
 from music_assistant.controllers.music.sorting import LIBRARY_LISTINGS
-from music_assistant.helpers.music_videos import drop_video_streams
+from music_assistant.helpers.music_videos import drop_video_streams, video_type_from_text
 
 from .helpers import create_track
 
@@ -246,3 +252,35 @@ def test_the_stream_of_a_track_keeps_its_streams() -> None:
     drop_video_streams(queue_item, details)
 
     assert details.extra_input_args == []
+
+
+def test_a_word_names_a_video_type() -> None:
+    """Folder names, NFO tags and service types in English or French name a type."""
+    assert video_type_from_text("Concerts") == VideoType.CONCERT
+    assert video_type_from_text("Live") == VideoType.CONCERT
+    assert video_type_from_text("Documentaires") == VideoType.DOCUMENTARY
+    assert video_type_from_text("Behind The Scenes") == VideoType.INTERVIEW
+    assert video_type_from_text("Making-of") == VideoType.INTERVIEW
+    assert video_type_from_text("Music Video") == VideoType.MUSIC_VIDEO
+    assert video_type_from_text("Radiohead") is None
+    assert video_type_from_text(None) is None
+
+
+@pytest.mark.asyncio
+async def test_the_library_lists_the_videos_of_one_type(music_mass: MusicAssistant) -> None:
+    """The type is stored and read back, and the library listing filters on it."""
+    videos = music_mass.music.music_videos
+    concert = _create_music_video("v1", name="Live at Reading")
+    concert.video_type = VideoType.CONCERT
+    await videos.add_item_to_library(concert)
+    await videos.add_item_to_library(_create_music_video("v2", name="Clip"))
+
+    concerts = await videos.library_items(video_type=VideoType.CONCERT, summary=True)
+    every = await videos.library_items(summary=False)
+
+    assert [video.name for video in concerts] == ["Live at Reading"]
+    assert concerts[0].video_type == VideoType.CONCERT
+    assert {video.name: video.video_type for video in every} == {
+        "Live at Reading": VideoType.CONCERT,
+        "Clip": VideoType.MUSIC_VIDEO,
+    }

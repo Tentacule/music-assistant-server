@@ -9,7 +9,7 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from music_assistant_models.enums import ContentType, MediaType, StreamType
+from music_assistant_models.enums import ContentType, MediaType, StreamType, VideoType
 from music_assistant_models.errors import MediaNotFoundError
 from music_assistant_models.media_items import MusicVideo, Track
 
@@ -207,3 +207,13 @@ async def test_a_video_mix_plays_its_music_videos(
     items = await media_manager.get_playlist_tracks("mix_abc")
 
     assert [type(item) for item in items] == [MusicVideo]
+
+
+def test_the_tidal_type_gives_the_video_type(provider_mock: Mock) -> None:
+    """A "Live" video is a concert, an "Interview" an interview, a "Music Video" a clip."""
+    video = _video_fixture()
+    assert parse_music_video(provider_mock, video).video_type == VideoType.MUSIC_VIDEO
+    video["item"]["type"] = "Live"
+    assert parse_music_video(provider_mock, video).video_type == VideoType.CONCERT
+    video["item"]["type"] = "Interview"
+    assert parse_music_video(provider_mock, video).video_type == VideoType.INTERVIEW

@@ -16,6 +16,7 @@ from music_assistant_models.enums import (
     ImageType,
     MediaType,
     StreamType,
+    VideoType,
 )
 from music_assistant_models.errors import MediaNotFoundError
 from music_assistant_models.media_items import (
@@ -31,6 +32,7 @@ from music_assistant_models.media_items import (
 from music_assistant_models.streamdetails import StreamDetails
 
 from music_assistant.constants import DB_TABLE_PROVIDER_MAPPINGS
+from music_assistant.helpers.music_videos import video_type_from_text
 from music_assistant.helpers.nfo import parse_nfo_root
 from music_assistant.helpers.tags import clean_mbid, split_items
 
@@ -77,6 +79,8 @@ class MusicVideoNfo:
     mb_artist_ids: list[str] = field(default_factory=list)
     mb_recording_id: str | None = None
     isrc: str | None = None
+    # <videotype>, or else the first genre that names a video type
+    video_type: VideoType | None = None
 
 
 def music_videos_folder(value: Any) -> str:
@@ -119,12 +123,16 @@ def parse_music_video_nfo(data: bytes) -> MusicVideoNfo | None:
     if (root := parse_nfo_root(data, _NFO_ROOT)) is None:
         return None
     year_text = _text(root.get("year")) or (_text(root.get("premiered")) or "")[:4]
+    genres = {name for value in _texts(root.get("genre")) for name in split_items(value)}
+    video_type = video_type_from_text(_text(root.get("videotype"))) or next(
+        (found for genre in sorted(genres) if (found := video_type_from_text(genre))), None
+    )
     return MusicVideoNfo(
         title=_text(root.get("title")),
         artists=[name for value in _texts(root.get("artist")) for name in split_items(value)],
         album=_text(root.get("album")),
         year=int(year_text) if year_text and year_text.isdigit() else None,
-        genres={name for value in _texts(root.get("genre")) for name in split_items(value)},
+        genres=genres,
         plot=_text(root.get("plot")),
         mb_artist_ids=[
             mbid
@@ -137,6 +145,19 @@ def parse_music_video_nfo(data: bytes) -> MusicVideoNfo | None:
             "music video nfo",
         ),
         isrc=_text(root.get("isrc")),
+        video_type=video_type,
+    )
+
+
+def video_type_from_path(relative_path: str) -> VideoType | None:
+    """
+    Return the video type the folders of a video name, the deepest folder first.
+
+    :param relative_path: The path of the video file, relative to the provider root.
+    """
+    folders = relative_path.replace("\\", "/").split("/")[:-1]
+    return next(
+        (found for folder in reversed(folders) if (found := video_type_from_text(folder))), None
     )
 
 
@@ -295,6 +316,9 @@ class FilesystemMusicVideos:
             item_id=file_item.relative_path,
             provider=provider.instance_id,
             name=str(title),
+            video_type=nfo.video_type
+            or video_type_from_path(file_item.relative_path)
+            or VideoType.MUSIC_VIDEO,
             duration=int(tags.duration or 0),
             artists=artists,
             video_metadata=video_metadata_from_probe(tags.raw),

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
-from music_assistant_models.enums import AlbumType, ExternalID
+from music_assistant_models.enums import AlbumType, ExternalID, VideoType
 from music_assistant_models.media_items import MusicVideo, Track
 
 from music_assistant.controllers.music.media.music_video_matching import (
@@ -120,3 +120,16 @@ async def test_the_matching_keeps_what_the_user_decided(music_mass: MusicAssista
     assert await _link_sources(music_mass, video.item_id) == {
         int(track_id): MusicVideoTrackLink.EXCLUDED.value
     }
+
+
+@pytest.mark.asyncio
+async def test_a_concert_is_linked_to_no_track(music_mass: MusicAssistant) -> None:
+    """Only a clip is the recording of a track: a concert of the same name is not linked."""
+    videos = music_mass.music.music_videos
+    concert = _create_music_video("v1", name="Song")
+    concert.video_type = VideoType.CONCERT
+    video = await videos.add_item_to_library(concert)
+    await _add_track(music_mass, "t1", "Song", "TRACK1")
+
+    assert await videos.matcher.match_music_video(video) == []
+    assert await videos.matcher.match_unlinked() == 0

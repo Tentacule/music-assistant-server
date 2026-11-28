@@ -6,7 +6,14 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, cast
 
 from music_assistant_models.auth import Scope
-from music_assistant_models.enums import EventType, MediaType, ProviderFeature
+from music_assistant_models.enums import (
+    EventType,
+    MediaType,
+    ProviderFeature,
+    SortDirection,
+    SortField,
+    VideoType,
+)
 from music_assistant_models.errors import InvalidDataError
 from music_assistant_models.helpers import create_safe_string
 from music_assistant_models.media_items import (
@@ -124,6 +131,7 @@ class MusicVideosController(MediaControllerBase[MusicVideo]):
             {self._summary_base_columns()},
             {self.db_table}.version,
             {self.db_table}.duration,
+            {self.db_table}.video_type,
             {self._provider_mappings_query()} AS provider_mappings,
             {self._artist_mappings_summary_query(DB_TABLE_MUSIC_VIDEO_ARTISTS, "music_video_id")}
                 AS artists,
@@ -132,11 +140,77 @@ class MusicVideosController(MediaControllerBase[MusicVideo]):
             """
         return query, {}
 
+    async def library_items(  # type: ignore[override]  # noqa: PLR0913
+        self,
+        favorite: bool | None = None,
+        search: str | None = None,
+        limit: int = 500,
+        offset: int = 0,
+        order_by: str | None = None,
+        provider: str | list[str] | None = None,
+        genre: int | list[int] | None = None,
+        played_only: bool = False,
+        video_type: VideoType | None = None,
+        *,
+        sort_field: SortField | None = None,
+        sort_direction: SortDirection | None = None,
+        summary: bool = True,
+        reachable_via: list[str] | None = None,
+        random_seed: int | None = None,
+        **kwargs: Any,
+    ) -> list[MusicVideo]:
+        """
+        Get the music videos of the library.
+
+        :param favorite: Only include the current user's likes (True) or dislikes (False).
+        :param search: Filter by search query.
+        :param limit: Maximum number of items to return.
+        :param offset: Number of items to skip.
+        :param order_by: DEPRECATED - use sort_field and sort_direction instead.
+        :param provider: Filter by provider instance ID (single string or list).
+        :param genre: Filter by genre id(s).
+        :param played_only: Filter to only played music videos.
+        :param video_type: Only the videos of this type (clip, concert, documentary, interview).
+        :param sort_field: Sort field to use.
+        :param sort_direction: Sort direction, the field's default when omitted.
+        :param summary: Return slim summary items instead of fully hydrated ones.
+        :param reachable_via: Restrict results to items reachable through these provider
+            instance ids, see MediaControllerBase.library_items.
+        :param random_seed: Keep random ordering stable across pages with the same seed.
+        """
+        field, direction = self.resolve_sort(sort_field, sort_direction, order_by)
+        reachable_via = self._resolve_reachable_via(reachable_via)
+        if reachable_via is not None and not reachable_via:
+            return []
+        query_params: dict[str, Any] = {}
+        query_parts = self.listing_filter(query_params)
+        if video_type is not None:
+            query_parts.append(f"{self.db_table}.video_type = :video_type")
+            query_params["video_type"] = video_type.value
+        return await self.get_library_items_by_query(
+            favorite=favorite,
+            search=search,
+            limit=limit,
+            offset=offset,
+            sort_field=field,
+            sort_direction=direction,
+            provider_filter=self._provider_filter_considering_reachability(provider, reachable_via),
+            extra_query_parts=query_parts or None,
+            extra_query_params=query_params,
+            genre_ids=genre,
+            played_only=played_only,
+            in_library_only=True,
+            summary=summary,
+            reachable_via=reachable_via,
+            random_seed=random_seed,
+        )
+
     async def by_artist(
         self,
         item_id: str,
         provider_instance_id_or_domain: str,
         in_library_only: bool = False,
+        video_type: VideoType | None = None,
     ) -> list[MusicVideo]:
         """
         Return the music videos of an artist.
@@ -145,7 +219,17 @@ class MusicVideosController(MediaControllerBase[MusicVideo]):
         :param provider_instance_id_or_domain: The provider the id belongs to, or "library".
         :param in_library_only: Only return the music videos in the library, without asking
             the music providers for the other music videos of the artist.
+        :param video_type: Only the videos of this type (clip, concert, documentary, interview).
         """
+        result = await self._artist_videos(item_id, provider_instance_id_or_domain, in_library_only)
+        if video_type is None:
+            return result
+        return [video for video in result if video.video_type == video_type]
+
+    async def _artist_videos(
+        self, item_id: str, provider_instance_id_or_domain: str, in_library_only: bool
+    ) -> list[MusicVideo]:
+        """Return the videos of an artist in the library, then the ones of its providers."""
         artist = await self.mass.music.artists.get(item_id, provider_instance_id_or_domain)
         result: list[MusicVideo] = []
         if artist.provider == "library":
@@ -364,6 +448,7 @@ class MusicVideosController(MediaControllerBase[MusicVideo]):
                 "name": item.name,
                 "sort_name": item.sort_name,
                 "version": item.version,
+                "video_type": item.video_type.value,
                 "duration": item.duration,
                 "metadata": serialize_to_json(item.metadata),
                 "search_name": create_safe_string(item.name, True, True),
@@ -394,6 +479,7 @@ class MusicVideosController(MediaControllerBase[MusicVideo]):
                 "name": name,
                 "sort_name": sort_name,
                 "version": update.version if overwrite else cur_item.version or update.version,
+                "video_type": update.video_type.value,
                 "duration": update.duration if overwrite else cur_item.duration or update.duration,
                 "metadata": serialize_to_json(metadata),
                 "search_name": create_safe_string(name, True, True),
@@ -457,6 +543,7 @@ class MusicVideosController(MediaControllerBase[MusicVideo]):
         item = cast("MusicVideoSummary", super()._parse_summary_row(db_row, hidden_sources))
         item.version = db_row["version"] or ""
         item.duration = db_row["duration"] or 0
+        item.video_type = VideoType(db_row["video_type"] or VideoType.MUSIC_VIDEO)
         item.artists = self._parse_summary_artist_mappings(db_row)
         if raw_track := db_row["video_track"]:
             track: dict[str, Any] = json_loads(raw_track)

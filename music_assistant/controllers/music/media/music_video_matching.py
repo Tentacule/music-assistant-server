@@ -6,7 +6,7 @@ import re
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final
 
-from music_assistant_models.enums import AlbumType, ExternalID
+from music_assistant_models.enums import AlbumType, ExternalID, VideoType
 
 from music_assistant.constants import DB_TABLE_TRACK_ARTISTS
 from music_assistant.controllers.music.custom_migrations import (
@@ -128,6 +128,9 @@ class MusicVideoMatcher:
         :param video: The library music video.
         :return: The library ids of the tracks linked by this call.
         """
+        if video.video_type != VideoType.MUSIC_VIDEO:
+            # a concert, a documentary or an interview is no recording of one track
+            return []
         tracks = self.mass.music.tracks
         for id_type, source in (
             (ExternalID.ISRC, MusicVideoTrackLink.ISRC),
@@ -219,8 +222,9 @@ class MusicVideoMatcher:
     async def _unlinked_videos(self, artist_ids: list[int] | None) -> list[MusicVideo]:
         """Return the library music videos without a linked track, of these artists when given."""
         query_parts = [
+            f"music_videos.video_type = '{VideoType.MUSIC_VIDEO.value}'",
             "music_videos.item_id NOT IN (SELECT music_video_id "
-            f"FROM {DB_TABLE_MUSIC_VIDEO_TRACKS} WHERE match_source != 'excluded')"
+            f"FROM {DB_TABLE_MUSIC_VIDEO_TRACKS} WHERE match_source != 'excluded')",
         ]
         params: dict[str, int] = {}
         if artist_ids:
