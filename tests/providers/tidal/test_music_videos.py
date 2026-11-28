@@ -18,6 +18,7 @@ from music_assistant.providers.tidal.music_videos import (
     ARTIST_MUSIC_VIDEOS_LIMIT,
     TidalMusicVideoManager,
     hls_url_from_playback_info,
+    is_video_item,
     parse_music_video,
 )
 
@@ -183,3 +184,26 @@ async def test_a_playlist_mixes_tracks_and_videos(
 
     assert [type(item) for item in items] == [Track, MusicVideo]
     assert [item.position for item in items] == [1, 2]  # type: ignore[union-attr]
+
+
+def test_a_mix_video_is_told_from_a_track() -> None:
+    """A mix lists the video object itself (type "Music Video"), a playlist wraps it."""
+    video = _video_fixture()["item"]
+    track = _track_fixture()["item"]
+    assert is_video_item(video)
+    assert is_video_item({"item": video, "type": "video"})
+    assert not is_video_item(track)
+    assert not is_video_item({"item": track, "type": "track"})
+
+
+@pytest.mark.asyncio
+async def test_a_video_mix_plays_its_music_videos(
+    media_manager: TidalMediaManager, provider_mock: Mock
+) -> None:
+    """The items of a video mix come as music videos."""
+    page = {"rows": [{"modules": [{"pagedList": {"items": [_video_fixture()["item"]]}}]}]}
+    provider_mock.mass.cache.get = AsyncMock(return_value=page)
+
+    items = await media_manager.get_playlist_tracks("mix_abc")
+
+    assert [type(item) for item in items] == [MusicVideo]

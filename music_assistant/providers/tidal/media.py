@@ -23,7 +23,7 @@ from music_assistant.helpers.external_ids import (
 from music_assistant.models.music_provider import ARTIST_ALBUMS_LIMIT
 
 from .constants import FAVORITE_TRACKS_PLAYLIST_ID, PAGES_MIX, PLAYLISTS, SKIPPABLE_ITEM_ERRORS
-from .music_videos import TIDAL_VIDEO_ITEM_TYPE, parse_music_video
+from .music_videos import is_video_item, parse_music_video
 from .parsers import (
     parse_favorite_tracks_playlist,
     parse_playlist,
@@ -429,7 +429,7 @@ class TidalMediaManager:
         for idx, item in enumerate(items, 1):
             try:
                 track: Track | MusicVideo
-                if item.get("type") == TIDAL_VIDEO_ITEM_TYPE:
+                if is_video_item(item):
                     track = parse_music_video(self.provider, item)
                 else:
                     track = parse_track(self.provider, item)

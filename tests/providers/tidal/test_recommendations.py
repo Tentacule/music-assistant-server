@@ -206,10 +206,10 @@ async def test_manager_builds_payload_folders(
 async def test_manager_filters_out_video_modules(
     recommendation_manager: TidalRecommendationManager,
 ) -> None:
-    """Test video modules never surface, by VIDEO_LIST type or a video-mentioning title."""
+    """Lists of single videos never surface; mixes and playlists of videos do (fork)."""
     parser = Mock()
     parser.modules = [
-        {"title": "Video Playlists", "type": "PLAYLIST_LIST"},  # title-based drop
+        {"title": "Video Playlists", "type": "PLAYLIST_LIST"},  # fork: survives
         {"title": "New Videos", "type": "VIDEO_LIST"},  # both
         {"title": "Clips", "type": "VIDEO_LIST"},  # type-based drop
         {"title": "Playlists", "type": "PLAYLIST_LIST"},  # survives
@@ -227,7 +227,7 @@ async def test_manager_filters_out_video_modules(
         recommendations = await recommendation_manager.get_recommendations()
 
     names = {r.name for r in recommendations}
-    assert names == {"Playlists"}
+    assert names == {"Video Playlists", "Playlists"}
 
 
 async def test_manager_strips_at_symbol_when_multiple_instances(
@@ -438,7 +438,7 @@ async def test_get_page_content_propagates_extend_errors(
 
 @pytest.mark.parametrize(
     ("title", "module_type"),
-    [("Music videos", "VIDEO_LIST"), ("Video Playlists", "PLAYLIST_LIST"), ("", "MIX_LIST")],
+    [("Music videos", "VIDEO_LIST"), ("", "MIX_LIST")],
 )
 async def test_get_page_content_skips_extending_discarded_modules(
     recommendation_manager: TidalRecommendationManager,
@@ -446,7 +446,7 @@ async def test_get_page_content_skips_extending_discarded_modules(
     title: str,
     module_type: str,
 ) -> None:
-    """Video and untitled modules are dropped later, so no pages/data call is made."""
+    """Video lists and untitled modules are dropped later, so no pages/data call is made."""
     calls: list[dict[str, Any]] = []
     module = {**_paged_module(6, 8), "title": title, "type": module_type}
     items = await _fetch_module(

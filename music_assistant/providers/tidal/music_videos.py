@@ -41,6 +41,21 @@ ARTIST_MUSIC_VIDEOS_LIMIT: Final[int] = 100
 _VIDEO_CODEC: Final[str] = "h264"
 
 
+def is_video_item(item: dict[str, Any]) -> bool:
+    """
+    Return whether an item of a Tidal playlist, album or mix is a video.
+
+    A playlist or album item says so in its own type ("video"); a mix lists the video object
+    itself, whose type is "Music Video" (a track object has no type).
+
+    :param item: The raw item, or a wrapper holding it under "item".
+    """
+    if item.get("type") == TIDAL_VIDEO_ITEM_TYPE:
+        return True
+    video_type = (item.get("item") or item).get("type")
+    return isinstance(video_type, str) and TIDAL_VIDEO_ITEM_TYPE in video_type.lower()
+
+
 def parse_music_video(provider: TidalProvider, video_obj: dict[str, Any]) -> MusicVideo:
     """
     Parse a Tidal (v1) video object into a MusicVideo.
