@@ -144,6 +144,15 @@ def test_only_paths_inside_the_folder_belong_to_it() -> None:
     assert not in_music_videos_folder("Clips/a.mp4", "")
 
 
+def test_a_dot_makes_the_whole_source_a_music_videos_folder() -> None:
+    """With "." every path of the source is in the music videos folder."""
+    assert music_videos_folder(".") == "."
+    assert music_videos_folder(" ./ ") == "."
+    assert music_videos_folder("/") == ""
+    assert in_music_videos_folder("a.mp4", ".")
+    assert in_music_videos_folder("Live/a.mkv", ".")
+
+
 def test_a_file_name_gives_the_artist_and_the_title() -> None:
     """A name without the separator is the title alone."""
     assert names_from_filename("Radiohead - Karma Police") == ("Radiohead", "Karma Police")
@@ -272,3 +281,21 @@ async def test_the_stream_of_a_music_video_is_its_file() -> None:
     assert details.stream_type == StreamType.LOCAL_FILE
     assert details.path == "/media/Clips/Radiohead - Karma Police.mp4"
     assert details.allow_seek
+
+
+@pytest.mark.asyncio
+async def test_the_whole_source_is_listed_with_a_dot() -> None:
+    """With ".", the library lists the video files from the root of the source."""
+    provider = _create_provider(".")
+    reader = _mock_reader(provider, _tags(), None)
+    provider._scandir = AsyncMock(  # type: ignore[method-assign]
+        return_value=[_file("Radiohead - Karma Police.mp4"), _file("cover.jpg")]
+    )
+    provider.mass.music.database.get_rows_from_query = AsyncMock(return_value=[])
+    provider.mass.music.music_videos.get_library_item_by_prov_id = AsyncMock(return_value=None)
+
+    videos = [video async for video in reader.iter_library()]
+
+    provider._scandir.assert_any_await("", use_cache=False)
+    assert [video.item_id for video in videos] == ["Radiohead - Karma Police.mp4"]
+    assert ProviderFeature.LIBRARY_MUSIC_VIDEOS in provider.supported_features

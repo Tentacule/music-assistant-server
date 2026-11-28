@@ -34,7 +34,7 @@
     },
     "music_videos_folder": {
       "label": "Music videos folder",
-      "description": "Folder, relative to the media folder, that holds the music videos. Each video can have a Kodi .nfo file (musicvideo) and a thumbnail (name-thumb.jpg) next to it; without an .nfo, the file is read as \"Artist - Title\". Its files are not imported as tracks. Leave empty to import no music videos."
+      "description": "Folder, relative to the media folder, that holds the music videos. Each video can have a Kodi .nfo file (musicvideo) and a thumbnail (name-thumb.jpg) next to it; without an .nfo, the file is read as \"Artist - Title\". Its files are not imported as tracks. Enter . to make the whole folder of this source a music videos folder (nothing in it is imported as tracks). Leave empty to import no music videos."
     },
     "library_sync_tracks": {
       "label": "Import tracks/files into the Music Assistant library",

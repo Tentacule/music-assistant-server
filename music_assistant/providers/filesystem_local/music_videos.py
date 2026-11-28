@@ -52,6 +52,8 @@ CONF_ENTRY_MUSIC_VIDEOS_FOLDER = ConfigEntry(
     depends_on_value="music",
 )
 
+# the music videos folder setting that makes the whole source a music videos folder
+WHOLE_SOURCE_FOLDER = "."
 MUSIC_VIDEO_EXTENSIONS = frozenset({"mp4", "m4v", "mkv", "webm", "mov"})
 # the image stems next to a video that hold its thumbnail, by preference
 _THUMB_SUFFIXES = ("-thumb", "-poster", "-fanart", "")
@@ -81,11 +83,16 @@ def music_videos_folder(value: Any) -> str:
     """
     Return the configured music videos folder as a relative path, or "" when there is none.
 
+    "." (WHOLE_SOURCE_FOLDER) makes the whole source a music videos folder.
+
     :param value: The raw config value.
     """
     if not isinstance(value, str):
         return ""
-    return value.strip().strip("/\\").replace("\\", "/")
+    folder = value.strip().replace("\\", "/")
+    if folder in (WHOLE_SOURCE_FOLDER, f"{WHOLE_SOURCE_FOLDER}/"):
+        return WHOLE_SOURCE_FOLDER
+    return folder.strip("/")
 
 
 def in_music_videos_folder(relative_path: str, folder: str) -> bool:
@@ -97,6 +104,8 @@ def in_music_videos_folder(relative_path: str, folder: str) -> bool:
     """
     if not folder:
         return False
+    if folder == WHOLE_SOURCE_FOLDER:
+        return True
     path = relative_path.replace("\\", "/").strip("/")
     return path == folder or path.startswith(f"{folder}/")
 
@@ -212,7 +221,8 @@ class FilesystemMusicVideos:
     async def iter_library(self) -> AsyncGenerator[MusicVideo]:
         """Yield the music videos of the folder, parsing only the files that changed."""
         stored_checksums = await self._stored_checksums()
-        for file_item in await self._list_video_files(self.folder):
+        root = "" if self.folder == WHOLE_SOURCE_FOLDER else self.folder
+        for file_item in await self._list_video_files(root):
             try:
                 if stored_checksums.get(file_item.relative_path) == file_item.checksum and (
                     library_item := await self._library_item(file_item.relative_path)
