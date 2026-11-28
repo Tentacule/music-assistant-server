@@ -61,6 +61,7 @@ from music_assistant.controllers.player_queues.constants import (
     CONF_DEFAULT_ENQUEUE_OPTION_FOLDER,
     CONF_DEFAULT_ENQUEUE_OPTION_GENRE,
     CONF_DEFAULT_ENQUEUE_OPTION_LIVE_SOURCES,
+    CONF_DEFAULT_ENQUEUE_OPTION_MUSIC_VIDEO,
     CONF_DEFAULT_ENQUEUE_OPTION_PLAYLIST,
     CONF_DEFAULT_ENQUEUE_OPTION_PODCAST,
     CONF_DEFAULT_ENQUEUE_OPTION_PODCAST_EPISODE,
@@ -220,6 +221,8 @@ def _enqueue_default_entries() -> list[ConfigEntry]:
         _option_entry(CONF_DEFAULT_ENQUEUE_OPTION_ARTIST, QueueOption.REPLACE.value),
         _option_entry(CONF_DEFAULT_ENQUEUE_OPTION_ALBUM, QueueOption.REPLACE.value),
         _option_entry(CONF_DEFAULT_ENQUEUE_OPTION_TRACK, QueueOption.PLAY.value),
+        # fork: every playable media type needs its default_enqueue_option_<type> entry
+        _option_entry(CONF_DEFAULT_ENQUEUE_OPTION_MUSIC_VIDEO, QueueOption.PLAY.value),
         _option_entry(CONF_DEFAULT_ENQUEUE_OPTION_GENRE, QueueOption.REPLACE.value),
         _option_entry(CONF_DEFAULT_ENQUEUE_OPTION_LIVE_SOURCES, QueueOption.REPLACE.value),
         _option_entry(CONF_DEFAULT_ENQUEUE_OPTION_PLAYLIST, QueueOption.REPLACE.value),

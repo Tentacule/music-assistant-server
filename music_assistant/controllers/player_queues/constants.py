@@ -41,6 +41,8 @@ LIBRARY_ALBUM_SKIPPED_TYPES = frozenset({AlbumType.SINGLE})
 CONF_DEFAULT_ENQUEUE_OPTION_ARTIST = "default_enqueue_option_artist"
 CONF_DEFAULT_ENQUEUE_OPTION_ALBUM = "default_enqueue_option_album"
 CONF_DEFAULT_ENQUEUE_OPTION_TRACK = "default_enqueue_option_track"
+# fork: a music video plays like a track
+CONF_DEFAULT_ENQUEUE_OPTION_MUSIC_VIDEO = "default_enqueue_option_music_video"
 CONF_DEFAULT_ENQUEUE_OPTION_GENRE = "default_enqueue_option_genre"
 CONF_DEFAULT_ENQUEUE_OPTION_LIVE_SOURCES = "default_enqueue_option_live_sources"
 CONF_DEFAULT_ENQUEUE_OPTION_PLAYLIST = "default_enqueue_option_playlist"

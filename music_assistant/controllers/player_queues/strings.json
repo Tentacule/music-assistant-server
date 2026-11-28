@@ -183,6 +183,13 @@
         "replace": "Replace the queue"
       }
     },
+    "default_enqueue_option_music_video": {
+      "label": "Pressing play on a music video",
+      "options": {
+        "play": "Keep the queue",
+        "replace": "Replace the queue"
+      }
+    },
     "default_enqueue_option_genre": {
       "label": "Pressing play on a genre",
       "options": {
