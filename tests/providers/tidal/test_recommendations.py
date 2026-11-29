@@ -230,6 +230,29 @@ async def test_manager_filters_out_video_modules(
     assert names == {"Video Playlists", "Playlists"}
 
 
+async def test_manager_reads_my_mixes_page(
+    recommendation_manager: TidalRecommendationManager,
+) -> None:
+    """The video mixes page is read, and its absence keeps the other folders (fork)."""
+    parser = Mock()
+    parser.modules = [{"title": "Mixes", "type": "MIX_LIST"}]
+    parser.get_module_items.return_value = ([Mock(item_id="m1", name="M1")], MediaType.PLAYLIST)
+
+    async def _get_page(page_path: str) -> Mock:
+        if page_path == "pages/my_collection_my_mixes":
+            raise MediaNotFoundError("gone")
+        return parser
+
+    with patch.object(
+        recommendation_manager, "get_page_content", new_callable=AsyncMock
+    ) as mock_get_page:
+        mock_get_page.side_effect = _get_page
+        recommendations = await recommendation_manager.get_recommendations()
+
+    assert "pages/my_collection_my_mixes" in {c.args[0] for c in mock_get_page.call_args_list}
+    assert [r.name for r in recommendations] == ["Mixes"]
+
+
 async def test_manager_strips_at_symbol_when_multiple_instances(
     recommendation_manager: TidalRecommendationManager, provider_mock: Mock
 ) -> None:
@@ -259,7 +282,7 @@ async def test_manager_strips_at_symbol_when_multiple_instances(
         recommendation_manager, "get_page_content", new_callable=AsyncMock
     ) as mock_get_page:
         # Only first page returns the module, remaining pages return no modules
-        mock_get_page.side_effect = [parser_with_module] + [parser_empty] * 4
+        mock_get_page.side_effect = [parser_with_module] + [parser_empty] * 5
 
         recommendations = await recommendation_manager.get_recommendations()
 

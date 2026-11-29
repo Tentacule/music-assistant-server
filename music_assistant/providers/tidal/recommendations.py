@@ -26,6 +26,8 @@ if TYPE_CHECKING:
 
 UNKNOWN_MODULE_TITLE = "Unknown"
 VIDEO_LIST_MODULE_TYPE = "VIDEO_LIST"
+# fork: "My Mixes" holds the daily video mixes (VIDEO_DAILY_MIX), absent from the other pages
+MY_MIXES_PAGE = "pages/my_collection_my_mixes"
 
 
 class TidalRecommendationManager:
@@ -49,6 +51,8 @@ class TidalRecommendationManager:
             "pages/hi_res",
             "pages/explore_new_music",
             "pages/explore_top_music",
+            # fork: the user's mixes, the only page holding the video mixes
+            MY_MIXES_PAGE,
         ]
         combined_modules: dict[str, list[Playlist | Album | Track | Artist]] = {}
         module_content_types: dict[str, MediaType] = {}
@@ -62,8 +66,19 @@ class TidalRecommendationManager:
         show_user_identifier = len(sorted_instances) > 1
 
         for page_path in pages:
-            parser = await self.get_page_content(page_path)
-            page_name = page_path.split("/")[-1].replace("_", " ").title()
+            try:
+                parser = await self.get_page_content(page_path)
+            except MediaNotFoundError:
+                # fork: an optional page Tidal does not serve must not drop the other folders
+                if page_path != MY_MIXES_PAGE:
+                    raise
+                self.logger.warning("Tidal page %s not found, skipping it", page_path)
+                continue
+            page_name = (
+                "My Mixes"
+                if page_path == MY_MIXES_PAGE
+                else page_path.split("/")[-1].replace("_", " ").title()
+            )
 
             for module_info in parser.modules:
                 if not _is_music_module(module_info):
