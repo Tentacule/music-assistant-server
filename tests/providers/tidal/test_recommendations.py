@@ -253,6 +253,33 @@ async def test_manager_reads_my_mixes_page(
     assert [r.name for r in recommendations] == ["Mixes"]
 
 
+async def test_get_page_content_titles_my_mixes_modules(
+    recommendation_manager: TidalRecommendationManager, provider_mock: Mock
+) -> None:
+    """The untitled modules of the My Mixes page are kept under that page's title (fork)."""
+    provider_mock.api.get = AsyncMock(
+        return_value={
+            "rows": [
+                {
+                    "modules": [
+                        {
+                            "type": "MIX_LIST",
+                            "title": "",
+                            "pagedList": {
+                                "items": [
+                                    {"id": "v1", "title": "Video Mix", "mixType": "VIDEO_DAILY_MIX"}
+                                ]
+                            },
+                        }
+                    ]
+                }
+            ]
+        }
+    )
+    parser = await recommendation_manager.get_page_content("pages/my_collection_my_mixes")
+    assert [m["title"] for m in parser.modules] == ["My Mixes"]
+
+
 async def test_manager_strips_at_symbol_when_multiple_instances(
     recommendation_manager: TidalRecommendationManager, provider_mock: Mock
 ) -> None:

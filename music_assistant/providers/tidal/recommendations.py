@@ -28,6 +28,7 @@ UNKNOWN_MODULE_TITLE = "Unknown"
 VIDEO_LIST_MODULE_TYPE = "VIDEO_LIST"
 # fork: "My Mixes" holds the daily video mixes (VIDEO_DAILY_MIX), absent from the other pages
 MY_MIXES_PAGE = "pages/my_collection_my_mixes"
+MY_MIXES_TITLE = "My Mixes"
 
 
 class TidalRecommendationManager:
@@ -75,7 +76,7 @@ class TidalRecommendationManager:
                 self.logger.warning("Tidal page %s not found, skipping it", page_path)
                 continue
             page_name = (
-                "My Mixes"
+                MY_MIXES_TITLE
                 if page_path == MY_MIXES_PAGE
                 else page_path.split("/")[-1].replace("_", " ").title()
             )
@@ -149,6 +150,16 @@ class TidalRecommendationManager:
         data = await self.api.get(page_path, base_url=WEB_BASE_URL, params=params) or {}
         for row in data.get("rows", []):
             for module in row.get("modules", []):
+                if page_path == MY_MIXES_PAGE:
+                    # fork: this page's modules carry no title of their own (the page has it)
+                    module["title"] = module.get("title") or MY_MIXES_TITLE
+                    self.logger.info(
+                        "Tidal %s module: type=%s title=%r items=%d",
+                        page_path,
+                        module.get("type"),
+                        module.get("title"),
+                        len((module.get("pagedList") or {}).get("items") or []),
+                    )
                 if _is_music_module(module):
                     await self._extend_truncated_module(module, params)
 
