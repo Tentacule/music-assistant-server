@@ -1209,6 +1209,30 @@ class QueueLoaderMixin(_PlayerQueuesBase):
                             played_copy=played_copy,
                             start_position=start_position,
                         )
+                        if (
+                            not resolved_items
+                            and start_item_uri is not None
+                            and media_item.media_type == MediaType.PLAYLIST
+                        ):
+                            # fork: a playlist whose content changed since the client listed
+                            # it (a rotating Tidal mix) no longer holds the start item: play
+                            # it from its beginning rather than nothing
+                            self.logger.warning(
+                                "Start item %s not found in playlist %s, playing it from the start",
+                                start_item_uri,
+                                media_item.name,
+                            )
+                            resolved_items = await self._media_resolver._resolve_media_items(
+                                media_item,
+                                None,
+                                userid=playback_userid,
+                                queue_id=queue_id,
+                                sort_field=sort_field,
+                                sort_direction=sort_direction,
+                                keep_preceding_items=keep_preceding_items,
+                                played_copy=played_copy,
+                                start_position=start_position,
+                            )
                         media_items += resolved_items
                         if finite_parent is not None and resolved_items:
                             # record the finite parent as a source (kept for a later dynamic
