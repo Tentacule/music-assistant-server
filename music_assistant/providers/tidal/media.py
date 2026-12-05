@@ -334,7 +334,8 @@ class TidalMediaManager:
         self, prov_playlist_id: str, page: int = 0
     ) -> list[Track | MusicVideo]:
         """Get playlist tracks."""
-        page_size = 200
+        # fork: the items listing (music videos included) refuses pages over 100 items
+        page_size = 100
         offset = page * page_size
 
         if prov_playlist_id == FAVORITE_TRACKS_PLAYLIST_ID:
