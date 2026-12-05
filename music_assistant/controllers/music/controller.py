@@ -95,6 +95,7 @@ from music_assistant.controllers.music.constants import (
     LIVE_SOURCES_BROWSE_SCHEME,
     MUSIC_SYNC_COMPLETION_CHECK_TASK_ID,
     NON_LIBRARY_MEDIA_TYPES,
+    PROVIDER_GROUP_BROWSE_PREFIX,
     PROVIDER_MAPPING_CORRECTION_TASK_ID,
     RECOMMENDATIONS_BROWSE_SCHEME,
     SEARCH_CACHE_EXPIRATION_COMBINED,
@@ -462,6 +463,7 @@ class MusicController(MusicDatabaseSetupMixin, CoreController):
                 type=ConfigEntryType.ACTION,
                 category="generic",
                 advanced=True,
+                destructive=True,
             ),
             # the three entries below hold state kept across restarts; they are declared so a
             # config save carries them over
@@ -639,11 +641,19 @@ class MusicController(MusicDatabaseSetupMixin, CoreController):
         if media_types is None:
             # fork: MediaType.ALL (models) has no music videos, the sync of everything has
             media_types = [*MediaType.ALL, MediaType.MUSIC_VIDEO]
+        visible = self.providers
+        # an admin manages every music source, also one that is not shared with them
+        syncable = [
+            provider
+            for provider in self.mass.providers
+            if isinstance(provider, MusicProvider)
+            and (provider in visible or self.mass.config.can_manage_provider(provider.instance_id))
+        ]
         if providers is None:
-            providers = [x.instance_id for x in self.providers]
+            providers = [x.instance_id for x in syncable]
 
         for media_type in media_types:
-            for provider in self.providers:
+            for provider in syncable:
                 if provider.instance_id not in providers:
                     continue
                 if not self.library_supported(provider, media_type):
@@ -1094,28 +1104,14 @@ class MusicController(MusicDatabaseSetupMixin, CoreController):
                 sort_direction=sort_direction,
                 random_seed=random_seed,
             )
-            if sort_field == SortField.NAME:
+            if sort_field == SortField.NAME and back_items:
                 # the folders come before the other items, as in a file browser
                 listed.sort(key=lambda item: not isinstance(item, BrowseFolder))
             listing = [*back_items, *listed]
             return listing[offset : offset + limit] if limit else listing[offset:]
 
         if not path or path == "root":
-            # root level; folder per provider that declares BROWSE
-            root_items: list[MediaItemType | BrowseFolder] = []
-            providers_with_browse = self.mass.get_providers_supporting_feature(
-                ProviderFeature.BROWSE
-            )
-            for prov in self._apply_user_provider_filter(providers_with_browse):
-                root_items.append(
-                    BrowseFolder(
-                        item_id="root",
-                        provider=prov.domain,
-                        path=f"{prov.instance_id}://",
-                        uri=f"{prov.instance_id}://",
-                        name=prov.name,
-                    )
-                )
+            root_items = self._browse_provider_roots()
             if await self._get_live_audio_sources(player_id):
                 root_items.append(
                     BrowseFolder(
@@ -1137,12 +1133,21 @@ class MusicController(MusicDatabaseSetupMixin, CoreController):
             raise InsufficientPermissions(f"{browse_prov.name} is not a music source of this user")
         is_recommendations = provider_instance == RECOMMENDATIONS_BROWSE_SCHEME
         is_live_sources = provider_instance == LIVE_SOURCES_BROWSE_SCHEME
+        is_provider_group = not sub_path and provider_instance.startswith(
+            PROVIDER_GROUP_BROWSE_PREFIX
+        )
         # handle regular provider listing, always add back folder first
-        if not (browse_prov or is_recommendations or is_live_sources) or not sub_path:
+        has_listing = (
+            browse_prov is not None or is_recommendations or is_live_sources or is_provider_group
+        )
+        if not has_listing or not sub_path:
+            back_path = "root"
+            if browse_prov and browse_prov.browse_group_translation_key is not None:
+                back_path = f"{PROVIDER_GROUP_BROWSE_PREFIX}{browse_prov.domain}://"
             prepend_items.append(
-                BrowseFolder(item_id="root", provider="library", path="root", name="..")
+                BrowseFolder(item_id="root", provider="library", path=back_path, name="..")
             )
-            if not (browse_prov or is_recommendations or is_live_sources):
+            if not has_listing:
                 return _listed(prepend_items, [])
         else:
             if is_recommendations:
@@ -1162,6 +1167,19 @@ class MusicController(MusicDatabaseSetupMixin, CoreController):
                     path=back_path,
                     name="..",
                 )
+            )
+        if is_provider_group:
+            instances = self.mass.get_provider_instances(
+                provider_instance.removeprefix(PROVIDER_GROUP_BROWSE_PREFIX)
+            )
+            return _listed(
+                prepend_items,
+                [
+                    prov.get_browse_root_item()
+                    for prov in self._apply_user_provider_filter(instances)
+                    if prov.browse_group_translation_key is not None
+                    and ProviderFeature.BROWSE in prov.supported_features
+                ],
             )
         if is_recommendations:
             return _listed(
@@ -1628,15 +1646,8 @@ class MusicController(MusicDatabaseSetupMixin, CoreController):
             for entry in player.source_list
             if entry.is_input and not entry.passive and entry.id not in listed
         ]
-        # an input of another player carries its own name, as the provider delivers it
-        own = player.own_protocol
-        names = {x.id: x.name for x in own.source_list} if own else {}
         entries += [
-            replace(
-                entry,
-                name=names.get(entry.id, entry.name),
-                owner_player_id=entry.owner_player_id or player.player_id,
-            )
+            replace(entry, owner_player_id=entry.owner_player_id or player.player_id)
             for entry in self._without_inaccessible_audio_sources(inputs)
         ]
         return entries
@@ -2021,6 +2032,12 @@ class MusicController(MusicDatabaseSetupMixin, CoreController):
                 media_item.provider_mappings
             )
 
+        if isinstance(media_item, Artist) and library_id is not None:
+            # done before a page is picked below, as a page of the wrong artist would bring
+            # its name, images and biography back
+            media_item = await self.mass.metadata.follow_musicbrainz_relink(media_item)
+            library_id = media_item.item_id
+
         # cache in_library state before the provider fetch overwrites media_item
         in_library_cache: dict[tuple[str, str], bool] = {}
         for m in media_item.provider_mappings:
@@ -2234,9 +2251,9 @@ class MusicController(MusicDatabaseSetupMixin, CoreController):
                 and not isinstance(
                     media_item, Album | Artist | Genre | Playlist | Podcast | MediaCollection
                 )
-                and isinstance(media_item.duration, int)  # for Radio duration can be None
+                and media_item.duration is not None  # for Radio duration can be None
             ):
-                seconds_played = media_item.duration
+                seconds_played = int(media_item.duration)
 
         # forward to provider(s) to sync resume state (e.g. for audiobooks)
         await self._forward_play_report(
@@ -3247,6 +3264,32 @@ class MusicController(MusicDatabaseSetupMixin, CoreController):
         page.extend(items)
         return page
 
+    def _browse_provider_roots(self) -> list[MediaItemType | BrowseFolder]:
+        """List visible provider entries and one folder per opted-in domain."""
+        providers = self.mass.get_providers_supporting_feature(ProviderFeature.BROWSE)
+        items: list[MediaItemType | BrowseFolder] = []
+        grouped_domains: set[str] = set()
+        for prov in self._apply_user_provider_filter(providers):
+            if (translation_key := prov.browse_group_translation_key) is None:
+                items.append(prov.get_browse_root_item())
+            elif prov.domain not in grouped_domains:
+                grouped_domains.add(prov.domain)
+                group_path = f"{PROVIDER_GROUP_BROWSE_PREFIX}{prov.domain}://"
+                name = self.mass.translations.get_translation(
+                    f"media.folder.{translation_key}.name", owner=prov.domain
+                )
+                items.append(
+                    BrowseFolder(
+                        item_id="root",
+                        provider=prov.domain,
+                        path=group_path,
+                        uri=group_path,
+                        name=name or prov.manifest.name,
+                        translation_key=translation_key,
+                    )
+                )
+        return items
+
     async def _get_live_audio_sources(self, player_id: str | None) -> list[AudioSource]:
         """
         Return the live sources the calling user can start, scoped to a player when given.
@@ -3296,19 +3339,14 @@ class MusicController(MusicDatabaseSetupMixin, CoreController):
         """
         Return a live audio source as a client gets it.
 
-        It is named for outside any player, and names the player it belongs to by its id.
+        It carries its own name, and names the player it belongs to by its player id.
 
         :param source: The source as its provider delivers it.
         """
         if source.owner_player_id is None:
             return source
         owner = self.mass.players.get_audio_source_owner(source)
-        return replace(
-            source,
-            name=self.mass.players.get_audio_source_name(source),
-            sort_name=None,
-            owner_player_id=owner.player_id if owner else None,
-        )
+        return replace(source, owner_player_id=owner.player_id if owner else None)
 
     def _live_source_entry(self, source: AudioSource, uri: str) -> PlayerSource:
         """

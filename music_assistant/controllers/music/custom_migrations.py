@@ -345,6 +345,37 @@ async def _add_music_video_type(database: DatabaseConnection) -> None:
     )
 
 
+async def _make_disc_subtitle_nullable(database: DatabaseConnection) -> None:
+    """
+    Let the disc subtitle of an album track be NULL, as upstream now stores it.
+
+    The fork added the column as NOT NULL DEFAULT '' before upstream added its own,
+    nullable one, which writes None for a disc without a name: that would break every
+    album track insert. SQLite cannot drop a NOT NULL constraint, so the column is
+    rebuilt, keeping the names that were read and turning the empty ones into NULL.
+    """
+    columns = {
+        row["name"]: row["notnull"]
+        for row in await database.get_rows_from_query(
+            f"PRAGMA table_info({DB_TABLE_ALBUM_TRACKS})", limit=0
+        )
+    }
+    if not columns.get("disc_subtitle"):
+        # missing (create_tables makes it nullable) or already nullable
+        return
+    if "disc_subtitle_nullable" not in columns:
+        await database.execute(
+            f"ALTER TABLE {DB_TABLE_ALBUM_TRACKS} ADD COLUMN disc_subtitle_nullable TEXT"
+        )
+    await database.execute(
+        f"UPDATE {DB_TABLE_ALBUM_TRACKS} SET disc_subtitle_nullable = NULLIF(disc_subtitle, '')"
+    )
+    await database.execute(f"ALTER TABLE {DB_TABLE_ALBUM_TRACKS} DROP COLUMN disc_subtitle")
+    await database.execute(
+        f"ALTER TABLE {DB_TABLE_ALBUM_TRACKS} RENAME COLUMN disc_subtitle_nullable TO disc_subtitle"
+    )
+
+
 # append only: the position of a step is its version number
 _STEPS: Final[tuple[Callable[[DatabaseConnection], Awaitable[None]], ...]] = (
     _create_album_group_defaults,
@@ -355,6 +386,7 @@ _STEPS: Final[tuple[Callable[[DatabaseConnection], Awaitable[None]], ...]] = (
     _create_album_series_editing,
     _create_music_videos,
     _add_music_video_type,
+    _make_disc_subtitle_nullable,
 )
 
 

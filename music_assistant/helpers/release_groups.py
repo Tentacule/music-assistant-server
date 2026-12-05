@@ -31,7 +31,10 @@ def group_versions(
     """
     return {
         int(row["item_id"]): (
-            [MediaItemCollection.from_dict(entry) for entry in json_loads(row["collections"] or "[]")],
+            [
+                MediaItemCollection.from_dict(entry)
+                for entry in json_loads(row["collections"] or "[]")
+            ],
             row["original_year"],
         )
         for row in rows

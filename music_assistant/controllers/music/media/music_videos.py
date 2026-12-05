@@ -140,7 +140,7 @@ class MusicVideosController(MediaControllerBase[MusicVideo]):
             """
         return query, {}
 
-    async def library_items(  # type: ignore[override]  # noqa: PLR0913
+    async def library_items(  # noqa: PLR0913
         self,
         favorite: bool | None = None,
         search: str | None = None,

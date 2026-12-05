@@ -217,4 +217,8 @@ def _is_music_module(module: dict[str, Any]) -> bool:
     # fork: the mixes and playlists of music videos are kept, as they play their music
     # videos next to their tracks; a VIDEO_LIST holds single videos the page parser can
     # not read, so it is still dropped
-    return bool(title) and title != UNKNOWN_MODULE_TITLE and module.get("type") != VIDEO_LIST_MODULE_TYPE
+    return (
+        bool(title)
+        and title != UNKNOWN_MODULE_TITLE
+        and module.get("type") != VIDEO_LIST_MODULE_TYPE
+    )

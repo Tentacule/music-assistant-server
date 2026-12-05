@@ -175,11 +175,15 @@ class MusicVideoPlayback:
         web_playable = (
             music_video.video_metadata.web_playable if music_video.video_metadata else True
         )
-        if streamdetails.stream_type == StreamType.LOCAL_FILE and streamdetails.path:
-            return self._serve_local_file(streamdetails.path, web_playable)
-        if streamdetails.path and streamdetails.path.startswith(("http://", "https://")):
+        path = streamdetails.path
+        if not isinstance(path, str):
+            # a video is a single file or stream, never a multi-part path
+            path = None
+        if streamdetails.stream_type == StreamType.LOCAL_FILE and path:
+            return self._serve_local_file(path, web_playable)
+        if path and path.startswith(("http://", "https://")):
             # the URL of the music service stays on the server, which relays the stream
-            return self._relay_hls(streamdetails.path, streamdetails.expiration, web_playable)
+            return self._relay_hls(path, streamdetails.expiration, web_playable)
         raise UnsupportedFeaturedException(f"The video of {music_video.name} can not be shown")
 
     async def handle_request(self, request: web.Request) -> web.StreamResponse:

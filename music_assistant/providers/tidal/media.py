@@ -339,7 +339,7 @@ class TidalMediaManager:
         offset = page * page_size
 
         if prov_playlist_id == FAVORITE_TRACKS_PLAYLIST_ID:
-            return await self._get_favorite_tracks(offset)
+            return [*await self._get_favorite_tracks(offset)]
 
         if prov_playlist_id.startswith("mix_"):
             return await self._get_mix_tracks(prov_playlist_id[4:], page_size, offset)
@@ -399,7 +399,9 @@ class TidalMediaManager:
                 self.provider.note_replaced_track(item)
         return tracks
 
-    async def _get_mix_tracks(self, mix_id: str, limit: int, offset: int) -> list[Track]:
+    async def _get_mix_tracks(
+        self, mix_id: str, limit: int, offset: int
+    ) -> list[Track | MusicVideo]:
         """Get tracks from a mix."""
         try:
             data = await self._fetch_mix_page(mix_id)
@@ -423,9 +425,7 @@ class TidalMediaManager:
             self.logger.debug("Failed to fetch lyrics for track %s: %s", prov_track_id, err)
             return None
 
-    def _process_tracks(
-        self, items: list[dict[str, Any]], offset: int
-    ) -> list[Track | MusicVideo]:
+    def _process_tracks(self, items: list[dict[str, Any]], offset: int) -> list[Track | MusicVideo]:
         result: list[Track | MusicVideo] = []
         for idx, item in enumerate(items, 1):
             try:

@@ -318,7 +318,9 @@ def test_the_folders_name_the_video_type() -> None:
 
 def test_the_nfo_names_the_video_type() -> None:
     """<videotype> names the type, or else a genre does."""
-    tagged = parse_music_video_nfo(b"<musicvideo><title>x</title><videotype>concert</videotype></musicvideo>")
+    tagged = parse_music_video_nfo(
+        b"<musicvideo><title>x</title><videotype>concert</videotype></musicvideo>"
+    )
     by_genre = parse_music_video_nfo(
         b"<musicvideo><title>x</title><genre>Rock</genre><genre>Documentary</genre></musicvideo>"
     )

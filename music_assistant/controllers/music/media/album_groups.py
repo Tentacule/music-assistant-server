@@ -207,25 +207,27 @@ class AlbumGroupsMixin(_Base):
                 played_only=played_only,
                 reachable_via=reachable_via,
             )
-            return await self.get_library_items_by_query(
-                favorite=favorite,
-                search=query_search,
-                genre_ids=genre,
-                limit=query_limit,
-                offset=query_offset,
-                sort_field=field,
-                sort_direction=direction,
-                provider_filter=provider_filter,
-                extra_query_parts=[*query_parts, clause],
-                extra_query_params=query_params,
-                extra_join_parts=query_joins,
-                played_only=played_only,
-                in_library_only=True,
-                summary=summary,
-                collapse_collections=collapse_collections,
-                reachable_via=reachable_via,
-                random_seed=random_seed,
-            )
+            return [
+                *await self.get_library_items_by_query(
+                    favorite=favorite,
+                    search=query_search,
+                    genre_ids=genre,
+                    limit=query_limit,
+                    offset=query_offset,
+                    sort_field=field,
+                    sort_direction=direction,
+                    provider_filter=provider_filter,
+                    extra_query_parts=[*query_parts, clause],
+                    extra_query_params=query_params,
+                    extra_join_parts=query_joins,
+                    played_only=played_only,
+                    in_library_only=True,
+                    summary=summary,
+                    collapse_collections=collapse_collections,
+                    reachable_via=reachable_via,
+                    random_seed=random_seed,
+                )
+            ]
 
         result = await _fetch(search, parts, joins, limit, offset)
         # a limit of 0 lists everything, so the fallback is not capped either
@@ -327,7 +329,7 @@ class AlbumGroupsMixin(_Base):
             favorite=favorite,
             random_seed=random_seed,
         )
-        collapsed: list[Album | MediaCollection[Album]] = list(await self._collapse_groups(albums))
+        collapsed: list[Album | MediaCollection[Album]] = [*await self._collapse_groups(albums)]
         if collapse_collections or series_filter in ("albums", "series"):
             collapsed = await self._apply_series(collapsed, collapse_collections, series_filter)
         return collapsed[offset : offset + limit] if limit else collapsed[offset:]

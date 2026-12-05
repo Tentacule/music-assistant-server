@@ -183,7 +183,13 @@ JSON_KEYS = (
 # must not be copied along.
 RELATION_TABLE_COLUMNS = {
     DB_TABLE_ALBUM_ARTISTS: ("album_id", "artist_id"),
-    DB_TABLE_ALBUM_TRACKS: ("track_id", "album_id", "disc_number", "track_number"),
+    DB_TABLE_ALBUM_TRACKS: (
+        "track_id",
+        "album_id",
+        "disc_number",
+        "track_number",
+        "disc_subtitle",
+    ),
     DB_TABLE_AUDIOBOOK_ARTISTS: ("audiobook_id", "artist_id"),
     DB_TABLE_TRACK_ARTISTS: ("track_id", "artist_id"),
     DB_TABLE_MUSIC_VIDEO_ARTISTS: ("music_video_id", "artist_id"),
@@ -331,6 +337,7 @@ class PodcastSyncDetails(LibraryItemSyncDetails):
     """Lightweight sync snapshot of a library podcast."""
 
     genres: set[str]
+    total_episodes: int
 
 
 _RANDOM_ORDER_PRIME: Final[int] = (1 << 31) - 1
@@ -1650,6 +1657,34 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
         )
 
     @final
+    async def store_found_copies(
+        self, item: ItemCls, copies: Iterable[ProviderMapping]
+    ) -> list[ProviderMapping]:
+        """
+        Store the copies of an item found on other music sources on its database row.
+
+        An item without a row is given one, which stays out of the user's library. A copy
+        another library item holds is left out, so the two items are never merged.
+
+        :param item: The item, as its own source lists it or as the library holds it.
+        :param copies: The copies found on other music sources.
+        :return: The copies the item's row holds.
+        """
+        copies = list(copies)
+        if item.provider == "library":
+            row = item
+        else:
+            # the row is no library change the user made, so creating it signals no event
+            token = SUPPRESS_MEDIA_ITEM_UPDATES.set(True)
+            try:
+                row = await self.add_item_to_library(item)
+            finally:
+                SUPPRESS_MEDIA_ITEM_UPDATES.reset(token)
+        added = await self.add_unclaimed_provider_mappings(row.item_id, copies)
+        # the row of an item the library already has may hold a copy already
+        return [copy for copy in copies if copy in added or copy in row.provider_mappings]
+
+    @final
     async def link_musicbrainz_mappings(
         self, db_item: ItemCls, urls: Iterable[str]
     ) -> list[ProviderMapping]:
@@ -2635,6 +2670,8 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
         if (feature := PROVIDER_FEATURE_BY_MEDIA_TYPE.get(self.media_type)) is None:
             return None
         could_not_answer: MusicAssistantError | None = None
+        # each provider keeps its answer, a "not found" included, so an id no provider has costs
+        # no request the next time; a provider that could not answer raises and is asked again
         for prov in self.mass.music.providers:
             if feature not in prov.supported_features:
                 continue
@@ -3425,7 +3462,7 @@ class MediaControllerBase[ItemCls: "MediaItemType"](metaclass=ABCMeta):
         if track_album := db_row_dict.get("track_album"):
             db_row_dict["album"] = track_album
             db_row_dict["disc_number"] = track_album["disc_number"]
-            db_row_dict["disc_subtitle"] = track_album.get("disc_subtitle", "")
+            db_row_dict["disc_subtitle"] = track_album.get("disc_subtitle")
             db_row_dict["track_number"] = track_album["track_number"]
             # Track.image prefers this album thumb; it stays out of the track's own images,
             # which get stored with the track

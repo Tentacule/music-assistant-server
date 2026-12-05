@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import aclosing
+from contextlib import aclosing, suppress
 from types import MethodType, SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -19,7 +19,6 @@ from music_assistant_models.enums import (
     PlayerFeature,
     RepeatMode,
     StreamType,
-    VolumeNormalizationMode,
 )
 from music_assistant_models.errors import AudioError, QueueEmpty
 from music_assistant_models.media_items import AudioFormat
@@ -27,6 +26,7 @@ from music_assistant_models.queue_item import QueueItem
 from music_assistant_models.streamdetails import StreamDetails
 
 from music_assistant.controllers.player_queues.state import PlayerQueueData
+from music_assistant.controllers.streams import file_stream
 from music_assistant.controllers.streams.audio import CrossfadeHandover, StreamsAudio
 from music_assistant.controllers.streams.audio_buffer import AudioBuffer
 from music_assistant.controllers.streams.controller import StreamsController
@@ -40,6 +40,7 @@ from music_assistant.controllers.streams.file_stream import (
 from music_assistant.controllers.streams.mixed_track import SMART_FADE_STRETCH, MixedTrack
 from music_assistant.controllers.streams.smart_fades.models import CrossfadeTimingInfo
 from music_assistant.helpers.ffmpeg import check_ffmpeg_version
+from music_assistant.models.player_protocol import PlayerProtocol
 from tests.controllers.streams.test_crossfade_transition import (
     STANDARD_CROSSFADE_DURATION,
     TEST_PCM_FORMAT,
@@ -77,6 +78,17 @@ TRIMMED = 0.2 - 1 / RATE
 TRACK_SECONDS = 12
 # the tracks whose parts are joined: long enough to seek in before a mix starts
 JOIN_SECONDS = 16
+
+
+def _protocol(**attributes: Any) -> MagicMock:
+    """
+    Return a player protocol with the given attributes, which picks its deliveries for real.
+
+    :param attributes: The attributes of the protocol.
+    """
+    protocol = MagicMock(**attributes)
+    protocol.deliveries_for = MethodType(PlayerProtocol.deliveries_for, protocol)
+    return protocol
 
 
 def _tone(seconds: float, seed: int, pcm_format: AudioFormat = PCM_F32) -> bytes:
@@ -137,8 +149,6 @@ class _Rig:
         self.items: dict[str, QueueItem] = {}
         # every read of the decoded audio of a track: the item and the position in it
         self.opened: list[tuple[str, int]] = []
-        # and the volume normalization it was pinned to
-        self.normalization: list[VolumeNormalizationMode | None] = []
         for item_id, pcm in tracks.items():
             duration = len(pcm) // self.buffer_format.pcm_sample_size
             item = QueueItem(
@@ -166,10 +176,11 @@ class _Rig:
             items=list(self.items.values()),
             session_id=SESSION_ID,
         )
-        self.player = MagicMock(
+        self.player = _protocol(
             protocol_id=PLAYER_ID,
             group_members=[],
             fetches_files=True,
+            requires_complete_files=False,
             supported_features={PlayerFeature.GAPLESS_PLAYBACK},
         )
 
@@ -190,6 +201,7 @@ class _Rig:
         audio.setup()
         audio.select_pcm_format = AsyncMock(return_value=pcm_format)  # type: ignore[method-assign]
         audio.get_output_format = AsyncMock(return_value=output_format)  # type: ignore[method-assign]
+        audio.item_output_format = MagicMock(return_value=output_format)  # type: ignore[method-assign]
         audio.get_player_output_plan = MagicMock(  # type: ignore[method-assign]
             return_value=MagicMock(filter_params=list(player_filters))
         )
@@ -208,13 +220,29 @@ class _Rig:
         ctrl._requested_item_ids.return_value = set()
         ctrl._release_abandoned_item_sources = AsyncMock()
         ctrl._file_streams = FileStreams()
+        ctrl._delivery_choices = {}
         # bind the real methods: the mocked self would silently swallow them otherwise
         for name in (
             "serves_as_file",
+            "item_delivery",
+            "_can_deliver",
+            "_can_be_served_in_parts",
+            "_fades_into_next_item",
+            "_plays_again_with_its_mixes",
+            "_fits_in_file",
+            "_delivery_choice",
+            "_settle_delivery",
+            "_item_codec",
+            "_streams_as_hls",
+            "_goes_out_as_hls",
+            "_item_audio_input",
             "_select_item_crossfade_mode",
             "_serve_file",
+            "_declared_length",
             "_send_file_part",
             "_encode_file",
+            "_part_audio_input",
+            "_player_encode",
         ):
             setattr(ctrl, name, MethodType(getattr(StreamsController, name), ctrl))
         ctrl.get_crossfade_mode.return_value = crossfade_mode
@@ -337,7 +365,6 @@ class _Rig:
         if position_ms is None:
             position_ms = int(seek_position * 1000)
         self.opened.append((queue_item.queue_item_id, position_ms))
-        self.normalization.append(kwargs.get("normalization_override"))
         assert queue_item.streamdetails is not None
         return cast(
             "AsyncGenerator[bytes]",
@@ -666,18 +693,41 @@ async def test_a_track_ends_where_its_mix_ends(rig: _Rig) -> None:
     assert rig.passes == [None]
 
 
+async def test_a_mixed_track_is_never_filled_up_to_its_declared_size(rig: _Rig) -> None:
+    """A file with a mix ends where the mix takes over, whoever renders it."""
+    declared = rig.offset(TRACK_SECONDS)
+    real = rig.offset(TRACK_SECONDS - TRIMMED)
+    head, _ = await rig.fetch("a", method="HEAD")
+    # a protocol that needs complete files renders the file from here on, as the new leader
+    # of a group does
+    rig.player.requires_complete_files = True
+    rig.player.supported_features = set()
+
+    resp, body = await rig.fetch("a")
+
+    assert head.content_length == resp.content_length == declared
+    assert len(body) == real
+    assert rig.file("a").audio_end is None
+    with pytest.raises(web.HTTPRequestRangeNotSatisfiable) as refusal:
+        await rig.fetch("a", f"bytes={real}-")
+    assert refusal.value.headers["Content-Range"] == f"bytes */{real}"
+
+
 async def test_every_part_of_a_mixed_track_is_paced(
-    rig: _Rig, passthrough_encoder: list[list[str]]
+    rig: _Rig, passthrough_encoder: list[list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """What a pass made ahead only fills memory: every part is sent at playback pace."""
+    monkeypatch.setattr(file_stream, "time", SimpleNamespace(monotonic=lambda: 1000.0))
     await rig.fetch("a")
     # a part of the end that is kept, a second and a half past the whole second it is read from
     await rig.fetch("a", f"bytes={rig.offset(TRACK_SECONDS - WINDOW + 2.5)}-")
     await rig.fetch("b")
 
+    # the part of the end left before: what the file had sent from the moment it starts at,
+    # the head start less all it sent, and the run-in
     assert passthrough_encoder == [
         ["-readrate", "1.0", "-readrate_initial_burst", burst, "-readrate_catchup", "2"]
-        for burst in ("6", "7.5", "6")
+        for burst in ("60", f"{60 - (TRACK_SECONDS - WINDOW + 2.5) + 1.5:g}", "60")
     ]
 
 
@@ -770,6 +820,11 @@ PASS_ONLY = LEAD_IN + JOIN_SECONDS - 2 * WINDOW - 2
 END = LEAD_IN + JOIN_SECONDS - 2 * WINDOW
 # the position in that track a pass starts at for a speaker that read up to there by itself
 PASS_FROM_MS = (JOIN_SECONDS - WINDOW - 3) * 1000
+# a speaker that stands still at 6 seconds has the second after it in hand, and its pass
+# the second after that: the pass has passed the track up to its end, and a pass that takes
+# its place starts that much later
+PASSED = END
+PASSED_FROM_MS = PASS_FROM_MS + 2000
 
 
 def _trio(pcm_format: AudioFormat = PCM_16, seconds: float = JOIN_SECONDS) -> dict[str, bytes]:
@@ -846,6 +901,20 @@ async def _until(holds: Callable[[], bool]) -> None:
     async with asyncio.timeout(WAIT):
         while not holds():
             await asyncio.sleep(0.005)
+
+
+async def _pass_has_more(rig: _Rig, item_id: str) -> None:
+    """
+    Wait until the pass that a speaker drives has its next audio ready for it.
+
+    :param rig: The rig whose track it is.
+    :param item_id: The queue item id of the track.
+    """
+    mix = rig.file(item_id).mix
+    assert mix is not None
+    running = mix._pass
+    assert running is not None
+    await _until(lambda: running.audio.qsize() == 1)
 
 
 def _hold_next_track(rig: _Rig, until: asyncio.Event) -> None:
@@ -1121,38 +1190,46 @@ async def test_two_speakers_wait_for_an_end_that_is_being_made(middle: tuple[_Ri
     assert rig.mixes.await_count == 2
 
 
+# where the first speaker stands still, where the second one then waits for the end, and
+# the position the pass that makes it starts at: the second speaker reads the track by
+# itself up to where a pass starts at the latest, or as far as the pass of the first one
+# has passed it
 @bounded
-@pytest.mark.parametrize("stands_at", [1, 6])
+@pytest.mark.parametrize(
+    ("stands_at", "waits_at", "pass_from_ms"),
+    [(1, PASS_ONLY, PASS_FROM_MS), (6, PASSED, PASSED_FROM_MS)],
+)
 async def test_the_speaker_that_drove_the_pass_reads_on_beside_one_that_needs_the_end(
-    middle: tuple[_Rig, bytes], stands_at: int
+    middle: tuple[_Rig, bytes], stands_at: int, waits_at: float, pass_from_ms: int
 ) -> None:
     """A pass made for a speaker that got to the end first serves the one whose pass it replaced."""
     rig, whole = middle
     ready = asyncio.Event()
-    _hold_track(rig, PASS_FROM_MS, ready)
+    _hold_track(rig, pass_from_ms, ready)
     start = rig.offset(min(stands_at, 4.5))
     first_request, first = rig.request("b", stall_at=rig.offset(stands_at))
     first_task = _serve(rig, first_request)
     await _stands_still(first)
+    await _pass_has_more(rig, "b")
     second_request, second = rig.request("b", f"bytes={start}-", address=OTHER_ADDRESS)
     second_task = _serve(rig, second_request)
-    await _until(lambda: len(second.body) == rig.offset(PASS_ONLY) - start)
+    await _until(lambda: len(second.body) == rig.offset(waits_at) - start)
     # the pass that waits for no speaker took the place of the one the first speaker drove
     await _until(lambda: len(rig.passes) == 3)
 
     # the first speaker reads on while the end is still to be made
     first.resume.set()
-    await _until(lambda: len(first.body) >= rig.offset(PASS_ONLY))
+    await _until(lambda: len(first.body) >= rig.offset(waits_at))
     assert not first_task.done()
     assert not second_task.done()
-    assert len(first.body) < rig.offset(END)
+    assert len(first.body) <= rig.offset(END)
     ready.set()
     await _ended(first_task, second_task)
 
     first.transport.abort.assert_not_called()
     assert bytes(first.body) == whole
     assert bytes(second.body) == whole[start:]
-    assert rig.passes[2:] == [PASS_FROM_MS]
+    assert rig.passes[2:] == [pass_from_ms]
     assert rig.mixes.await_count == 2
 
 
@@ -1192,7 +1269,7 @@ async def test_a_pass_that_is_replaced_before_its_first_step_tells_its_reader() 
     ) -> AsyncGenerator[bytes]:
         opened.append(start_ms)
         if start_ms is None:
-            marks.lead_in_ended(0, 0, None)
+            marks.lead_in_ended(0, 0)
         while True:
             await asyncio.sleep(0)
             yield second
@@ -1232,15 +1309,16 @@ async def test_a_speaker_makes_the_end_when_the_pass_that_no_speaker_drives_fail
     """A speaker whose pass was replaced runs a new one when the pass in its place ends early."""
     rig, whole = middle
     ready = asyncio.Event()
-    _hold_track(rig, PASS_FROM_MS, ready, AudioError("the track could not be read"))
+    _hold_track(rig, PASSED_FROM_MS, ready, AudioError("the track could not be read"))
     start = rig.offset(4.5)
     # the first speaker stands in the seconds before the end, with the pass it drives
     first_request, first = rig.request("b", stall_at=rig.offset(6))
     first_task = _serve(rig, first_request)
     await _stands_still(first)
+    await _pass_has_more(rig, "b")
     second_request, second = rig.request("b", f"bytes={start}-", address=OTHER_ADDRESS)
     second_task = _serve(rig, second_request)
-    await _until(lambda: len(second.body) == rig.offset(PASS_ONLY) - start)
+    await _until(lambda: len(second.body) == rig.offset(PASSED) - start)
     await _until(lambda: len(rig.passes) == 3)
     mix = rig.file("b").mix
     assert mix is not None
@@ -1258,7 +1336,7 @@ async def test_a_speaker_makes_the_end_when_the_pass_that_no_speaker_drives_fail
 
     assert bytes(first.body) == whole
     # after the pass in the place of its own, a pass it drives again
-    assert rig.passes[2] == PASS_FROM_MS
+    assert rig.passes[2] == PASSED_FROM_MS
     assert len(rig.passes) == 4
 
 
@@ -1274,7 +1352,7 @@ async def test_a_pass_opens_its_stream_once_the_one_it_replaces_has_gone() -> No
         events.append(("opened", start_ms))
         try:
             if start_ms is None:
-                marks.lead_in_ended(0, 0, None)
+                marks.lead_in_ended(0, 0)
             while True:
                 await asyncio.sleep(0)
                 yield second
@@ -1317,7 +1395,7 @@ async def test_a_pass_waits_for_the_one_that_has_the_track_whatever_was_ended_in
         events.append(("opened", start_ms))
         try:
             if start_ms is None:
-                marks.lead_in_ended(0, 0, None)
+                marks.lead_in_ended(0, 0)
             while True:
                 await asyncio.sleep(0)
                 yield second
@@ -1356,11 +1434,8 @@ async def test_a_pass_waits_for_the_one_that_has_the_track_whatever_was_ended_in
 
 
 @bounded
-@pytest.mark.parametrize("pinned", [VolumeNormalizationMode.DYNAMIC, None])
-async def test_a_read_from_the_buffer_has_the_normalization_the_fade_pinned_the_track_to(
-    rig: _Rig, pinned: VolumeNormalizationMode | None
-) -> None:
-    """A part that is read beside or after the pass has the level of the pass."""
+async def test_a_read_from_the_buffer_has_the_audio_of_the_pass(rig: _Rig) -> None:
+    """A part that is read beside or after the pass has the audio the pass had there."""
     rig.ctrl.get_crossfade_mode.return_value = CrossfadeMode.DISABLED
     fade = _tone(1.5, 9, PCM_16)
 
@@ -1374,7 +1449,6 @@ async def test_a_read_from_the_buffer_has_the_normalization_the_fade_pinned_the_
         queue_item_id="b",
         crossfade_mode=CrossfadeMode.VOICE_OVER,
         elapsed_time_offset=2.0,
-        normalization_mode=pinned,
         session_id=SESSION_ID,
     )
 
@@ -1382,8 +1456,6 @@ async def test_a_read_from_the_buffer_has_the_normalization_the_fade_pinned_the_
     _, part = await asyncio.wait_for(rig.fetch("b", f"bytes={rig.offset(3.0)}-"), WAIT)
 
     assert part == body[rig.offset(3.0) :]
-    # the pass that played the track, and the read from its buffer
-    assert rig.normalization == [pinned, pinned]
 
 
 @bounded
@@ -1486,6 +1558,294 @@ async def test_a_pass_that_no_speaker_drives_makes_no_mix_for_speakers_that_have
     # a speaker that comes back gets the rest, with the end that is made for it
     _, rest = await asyncio.wait_for(rig.fetch("b", f"bytes={start}-"), WAIT)
     assert rest == whole[start:]
+
+
+# the second of three longer tracks, whose source still delivers it. In seconds of its
+# stream: where its tail starts, and how far the source has delivered it when the
+# speakers ask for it
+LIVE_SECONDS = 24
+TAIL = LEAD_IN + LIVE_SECONDS - 2 * WINDOW
+DELIVERED = TAIL + 2
+
+
+async def _deliver(rig: _Rig, item_id: str, up_to: float | None = None) -> None:
+    """
+    Let the source of a track deliver more of it to the buffer of the track.
+
+    :param rig: The rig whose track it is.
+    :param item_id: The queue item id of the track.
+    :param up_to: The second of the track the source has delivered then, None for the
+        whole track, after which the source ends.
+    """
+    second = rig.buffer_format.pcm_sample_size
+    pcm = rig.tracks[item_id]
+    streamdetails = rig.items[item_id].streamdetails
+    assert streamdetails is not None
+    buffer = streamdetails.buffer
+    delivered = round(buffer.first_buffered_chunk + buffer.duration_available) * second
+    stop = len(pcm) if up_to is None else round(up_to * second)
+    for start in range(delivered, stop, second):
+        await buffer._put(pcm[start : min(start + second, stop)])
+    if up_to is None:
+        await buffer._set_eof()
+
+
+@pytest.fixture
+async def live(request: pytest.FixtureRequest) -> _Rig:
+    """
+    Return a rig for the second of three tracks, whose source delivers it up to `DELIVERED`.
+
+    The player of the rig has fetched the first track, so the fade into the second waits.
+    """
+    request.getfixturevalue("passthrough_encoder")
+    await check_ffmpeg_version()
+    rig = _Rig(_trio(seconds=LIVE_SECONDS), output_format=WAV_16, pcm_format=PCM_16)
+    await _deliver(rig, "a")
+    await _deliver(rig, "c")
+    await _deliver(rig, "b", DELIVERED - LEAD_IN + WINDOW)
+    await asyncio.wait_for(rig.fetch("a"), WAIT)
+    return rig
+
+
+def _own_audio(rig: _Rig, item_id: str, mix: MixedTrack, part: range) -> bytes:
+    """
+    Return the track's own audio at offsets in its stream.
+
+    :param rig: The rig whose track it is.
+    :param item_id: The queue item id of the track.
+    :param mix: The stream of the track, with its lead-in known.
+    :param part: The offsets in the stream, past the lead-in.
+    """
+    assert mix._lead_in_size is not None
+    origin = mix._track_ms * rig.pcm_format.pcm_sample_size // 1000 - mix._lead_in_size
+    return rig.tracks[item_id][origin + part.start : origin + part.stop]
+
+
+def _stream_of(rig: _Rig, item_id: str, mix: MixedTrack) -> bytes:
+    """
+    Return the one stream of a mixed track: its lead-in, its own audio and its kept end.
+
+    :param rig: The rig whose track it is.
+    :param item_id: The queue item id of the track.
+    :param mix: The stream of the track, with its end made.
+    """
+    assert mix._lead_in_size is not None
+    assert mix._end_offset is not None
+    own = _own_audio(rig, item_id, mix, range(mix._lead_in_size, mix._end_offset))
+    return bytes(mix._lead_in) + own + bytes(mix._end)
+
+
+async def _has(download: _Download, size: int) -> None:
+    """
+    Wait until a speaker has got a number of bytes, which it has to within a few seconds.
+
+    :param download: The request of the speaker.
+    :param size: The bytes it has to have got, and no more.
+    """
+    with suppress(TimeoutError):
+        await _until(lambda: len(download.body) >= size)
+    assert len(download.body) == size
+
+
+def _source_ended(rig: _Rig, item_id: str) -> bool:
+    """
+    Return whether the source of a track has delivered all of it.
+
+    :param rig: The rig whose track it is.
+    :param item_id: The queue item id of the track.
+    """
+    streamdetails = rig.items[item_id].streamdetails
+    assert streamdetails is not None
+    return bool(streamdetails.buffer.eof)
+
+
+@bounded
+async def test_a_speaker_that_joins_another_in_the_tail_of_a_track_that_still_comes_in(
+    live: _Rig,
+) -> None:
+    """
+    A speaker behind another one in the tail of a track gets what that one got, right away.
+
+    The source of the track still delivers it, so its end is not known yet. The pass of the
+    speaker ahead goes on, and makes the end once the source has delivered the track.
+    """
+    rig = live
+    first_request, first = rig.request("b")
+    first_task = _serve(rig, first_request)
+    await _until(lambda: len(first.body) == rig.offset(DELIVERED))
+    mix = rig.file("b").mix
+    assert mix is not None
+    running = mix._pass
+    assert running is not None
+
+    start = rig.offset(TAIL + 0.3)
+    second_request, second = rig.request(
+        "b", f"bytes={start}-", stall_at=PCM_16.pcm_sample_size // 2, address=OTHER_ADDRESS
+    )
+    second_task = _serve(rig, second_request)
+    with suppress(TimeoutError):
+        await _stands_still(second)
+
+    # its part up to the second it holds, before the source has delivered the track
+    assert len(second.body) == rig.offset(TAIL + 1) - start
+    assert bytes(second.body) == _own_audio(
+        rig, "b", mix, range(start - HEADER_SIZE, rig.offset(TAIL + 1) - HEADER_SIZE)
+    )
+    assert not _source_ended(rig, "b")
+    assert mix._end_offset is None
+    # the pass of the first speaker goes on
+    assert mix._pass is running
+    assert not running.unpaced
+    assert not running.over
+    assert rig.passes == [None, None]
+
+    await _deliver(rig, "b")
+    second.resume.set()
+    await _ended(first_task, second_task)
+    stream = _stream_of(rig, "b", mix)
+    assert bytes(first.body[HEADER_SIZE:]) == stream
+    assert bytes(second.body) == stream[start - HEADER_SIZE :]
+
+
+@bounded
+async def test_a_speaker_that_passes_another_in_a_track_that_still_comes_in_reads_on(
+    live: _Rig,
+) -> None:
+    """
+    A speaker that gets ahead of another one in the tail reads on as the source delivers.
+
+    It does not wait for the source to deliver the whole track, nor for the other speaker.
+    """
+    rig = live
+    # the first speaker stands in the tail, with the second after it in hand, and its pass
+    # has read the track up to where the source has delivered it
+    first_request, first = rig.request("b", stall_at=rig.offset(TAIL - 0.2))
+    first_task = _serve(rig, first_request)
+    await _stands_still(first)
+    await _pass_has_more(rig, "b")
+    opened = len(rig.opened)
+    start = rig.offset(TAIL - 0.7)
+    second_request, second = rig.request("b", f"bytes={start}-", address=OTHER_ADDRESS)
+    second_task = _serve(rig, second_request)
+    mix = rig.file("b").mix
+    assert mix is not None
+
+    await _has(second, rig.offset(DELIVERED) - start)
+    for more in (1, 2):
+        await _deliver(rig, "b", DELIVERED - LEAD_IN + WINDOW + more)
+        await _has(second, rig.offset(DELIVERED + more) - start)
+
+    assert not _source_ended(rig, "b")
+    assert mix._end_offset is None
+    assert bytes(second.body) == _own_audio(
+        rig, "b", mix, range(start - HEADER_SIZE, rig.offset(DELIVERED + 2) - HEADER_SIZE)
+    )
+    # the track is opened for the pass in the place of the first speaker's, and for the
+    # second speaker once up to the first one and once behind that pass, however it reads on
+    assert len(rig.opened) == opened + 3
+    await _deliver(rig, "b")
+    first.resume.set()
+    await _ended(first_task, second_task)
+    stream = _stream_of(rig, "b", mix)
+    assert bytes(first.body[HEADER_SIZE:]) == stream
+    assert bytes(second.body) == stream[start - HEADER_SIZE :]
+
+
+@bounded
+async def test_the_end_of_a_track_starts_after_what_a_speaker_got_of_the_track_itself(
+    live: _Rig,
+) -> None:
+    """
+    The end that is made once a track came in starts after the audio a speaker has of it.
+
+    The source delivers the rest of the track while the first speaker stands still in its
+    tail, so the pass of that speaker does not see the source end. A second speaker that
+    gets ahead of it has a pass take its place, which finds the source ended at once.
+    """
+    rig = live
+    first_request, first = rig.request("b", stall_at=rig.offset(TAIL - 0.2))
+    first_task = _serve(rig, first_request)
+    await _stands_still(first)
+    # its pass has the second up to where the source has delivered the track ready for it
+    await _pass_has_more(rig, "b")
+    await _deliver(rig, "b")
+    mix = rig.file("b").mix
+    assert mix is not None
+
+    start = rig.offset(TAIL - 0.7)
+    second_request, second = rig.request("b", f"bytes={start}-", address=OTHER_ADDRESS)
+    second_task = _serve(rig, second_request)
+    await _until(lambda: mix.size is not None)
+    first.resume.set()
+    await _ended(first_task, second_task)
+
+    stream = _stream_of(rig, "b", mix)
+    assert bytes(first.body[HEADER_SIZE:]) == stream
+    assert bytes(second.body) == stream[start - HEADER_SIZE :]
+    # the end starts after what the first speaker had, and the stream ends where the mix
+    # ends, as in a playthrough: up to a frame that a mix of a shorter tail trims as well
+    assert mix._end_offset == rig.offset(DELIVERED) - HEADER_SIZE
+    # the pass in the place of the first speaker's starts a second before what that one had
+    assert rig.passes[2:] == [round(DELIVERED - LEAD_IN + WINDOW - 1) * 1000]
+    assert len(first.body) == pytest.approx(
+        rig.offset(LEAD_IN + LIVE_SECONDS - WINDOW - TRIMMED), abs=4
+    )
+    assert rig.mixes.await_count == 2
+
+
+@bounded
+@pytest.mark.usefixtures("passthrough_encoder")
+async def test_a_speaker_beside_another_in_a_track_seeked_into_its_tail() -> None:
+    """A track that a player seeks into starts in its tail, where a second speaker joins it."""
+    await check_ffmpeg_version()
+    rig = _Rig(
+        _pair(PCM_16, LIVE_SECONDS),
+        output_format=WAV_16,
+        pcm_format=PCM_16,
+        crossfade_mode=CrossfadeMode.SMART_CROSSFADE,
+    )
+    await _deliver(rig, "b")
+    await _deliver(rig, "a", LIVE_SECONDS - 8)
+    streamdetails = rig.items["a"].streamdetails
+    assert streamdetails is not None
+    streamdetails.seek_position = 4
+    first_request, first = rig.request("a")
+    first_task = _serve(rig, first_request)
+    await _until(lambda: len(first.body) == rig.offset(LIVE_SECONDS - 8 - 4))
+    file = rig.ctrl._file_streams.get(PLAYER_ID, FileKey(SESSION_ID, QUEUE_ID, "a", 4))
+    assert file is not None
+    mix = file.mix
+    assert mix is not None
+    # the smart fade can take the whole stream
+    assert mix._tail_ms < mix._track_ms
+    running = mix._pass
+    assert running is not None
+
+    # past the start of the file that is kept in memory
+    start = rig.offset(7.5)
+    second_request, second = rig.request(
+        "a", f"bytes={start}-", stall_at=PCM_16.pcm_sample_size, address=OTHER_ADDRESS
+    )
+    second_task = _serve(rig, second_request)
+    with suppress(TimeoutError):
+        await _stands_still(second)
+
+    assert len(second.body) == rig.offset(9) - start
+    assert bytes(second.body) == _own_audio(
+        rig, "a", mix, range(start - HEADER_SIZE, rig.offset(9) - HEADER_SIZE)
+    )
+    assert not _source_ended(rig, "a")
+    assert mix._end_offset is None
+    assert mix._pass is running
+    assert not running.unpaced
+    assert rig.passes == [None]
+
+    await _deliver(rig, "a")
+    second.resume.set()
+    await _ended(first_task, second_task)
+    stream = _stream_of(rig, "a", mix)
+    assert bytes(first.body[HEADER_SIZE:]) == stream
+    assert bytes(second.body) == stream[start - HEADER_SIZE :]
 
 
 @bounded
@@ -1722,6 +2082,50 @@ async def test_a_mixed_file_declares_the_longest_its_stream_can_be(
     assert rig.passes == []
 
 
+@pytest.mark.usefixtures("passthrough_encoder")
+@pytest.mark.parametrize(
+    ("crossfade_mode", "stretch"),
+    [(CrossfadeMode.STANDARD_CROSSFADE, 0), (CrossfadeMode.SMART_CROSSFADE, SMART_FADE_STRETCH)],
+)
+async def test_a_mixed_track_that_is_longer_than_its_item_lists_plays_to_its_end(
+    crossfade_mode: CrossfadeMode, stretch: int
+) -> None:
+    """A track with a fade is declared by the length its source reports, like one without."""
+    await check_ffmpeg_version()
+    listed = JOIN_SECONDS - 7
+
+    def _rig() -> _Rig:
+        rig = _Rig(
+            _pair(PCM_16, JOIN_SECONDS),
+            output_format=WAV_16,
+            pcm_format=PCM_16,
+            crossfade_mode=crossfade_mode,
+        )
+        streamdetails = rig.items["a"].streamdetails
+        assert streamdetails is not None
+        # the item of the track lists a shorter duration than its audio has
+        rig.items["a"].duration = streamdetails.duration = listed
+        return rig
+
+    # a file that is made once its track was decoded to its end has the whole stream
+    decoded = _rig()
+    await decoded.decode()
+    _, whole = await decoded.fetch("a")
+
+    rig = _rig()
+    streamdetails = rig.items["a"].streamdetails
+    assert streamdetails is not None
+    streamdetails.buffer.source_duration = JOIN_SECONDS
+    # the file is made before any of the track is decoded
+    head, _ = await rig.fetch("a", method="HEAD")
+    await rig.decode()
+    _, body = await rig.fetch("a")
+
+    assert head.content_length == rig.offset(JOIN_SECONDS + 1 + stretch)
+    assert len(body) > rig.offset(listed + 1 + stretch)
+    assert body[HEADER_SIZE:] == whole[HEADER_SIZE:]
+
+
 async def test_a_pass_from_a_position_takes_no_fade_and_stores_no_duration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1819,7 +2223,7 @@ async def test_the_held_tail_is_cut_at_exactly_the_fade_window(
     tail_start = len(audio_bytes) - STANDARD_CROSSFADE_DURATION * second
     assert build.await_args.kwargs["fade_out_data"] == audio_bytes[tail_start:]
     assert bytes(output[:tail_start]) == audio_bytes[:tail_start]
-    marks.lead_in_ended.assert_called_once_with(0, 0, None)
+    marks.lead_in_ended.assert_called_once_with(0, 0)
     marks.source_read_out.assert_called_once_with(tail_start)
     await audio._crossfade_handover.pop("queue-1").close()
 
@@ -1827,7 +2231,7 @@ async def test_the_held_tail_is_cut_at_exactly_the_fade_window(
 def test_a_file_whose_track_start_moved_is_found_by_its_track() -> None:
     """A fade into a track moves the position it starts at, which a plain file is made of."""
     files = FileStreams()
-    mixed, plain = FileStream(PCM_16, WAV_16, RATE), FileStream(PCM_16, WAV_16, RATE)
+    mixed, plain = FileStream(PCM_16, WAV_16, RATE, 60), FileStream(PCM_16, WAV_16, RATE, 60)
     mixed.mix = MixedTrack(PCM_16, 1000, 0, MagicMock(), MagicMock())
     files.add(PLAYER_ID, FileKey(SESSION_ID, QUEUE_ID, "a", 0), mixed)
     files.add(PLAYER_ID, FileKey(SESSION_ID, QUEUE_ID, "b", 0), plain)
